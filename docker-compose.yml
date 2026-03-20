@@ -1,0 +1,217 @@
+
+services:
+  app:
+    build: .
+    container_name: fastapi_app
+    ports:
+      - "8000:8000"
+    environment:
+      - PRIMARY_DATABASE_URL=postgresql://user:password@db:5432/fastapi_template
+      - REPLICA_DATABASE_URL=postgresql://user:password@db:5432/fastapi_template
+      - TEST_DATABASE_URL=postgresql://user:password@db:5432/fastapi_template_test
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - S3_ENDPOINT_URL=http://localstack:4566
+      - S3_REGION_NAME=us-east-1
+      - AWS_ACCESS_KEY=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - AWS_BUCKET_NAME=my-bucket
+      - SECRET_KEY=your_secret_key_here
+      - DOMAIN=http://localhost:8000
+      - FRONTEND_URL=http://localhost:3000
+      - ENV=local
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      # localstack:
+      #   condition: service_started
+    networks:
+      - app_network
+    volumes:
+      - .:/app
+
+  db:
+    build:
+      context: ./db
+      dockerfile: Dockerfile
+    image: fastapi-template-db
+    container_name: fastapi_db
+    environment:
+      - POSTGRES_USER=user
+      - POSTGRES_PASSWORD=password
+      - POSTGRES_DB=fastapi_template
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    networks:
+      - app_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U user -d fastapi_template"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:8-alpine
+    container_name: fastapi_redis
+    ports:
+      - "6379:6379"
+    networks:
+      - app_network
+
+  # localstack:
+  #   image: localstack/localstack
+  #   container_name: fastapi_localstack
+  #   ports:
+  #     - "4566:4566"
+  #   environment:
+  #     - SERVICES=s3
+  #     - DEBUG=1
+  #     - DATA_DIR=/var/lib/localstack/data
+  #     - PERSISTENCE=1
+  #   volumes:
+  #     - localstack_data:/var/lib/localstack
+  #     - ./scripts/init-s3.sh:/etc/localstack/init/ready.d/init-s3.sh
+  #     - /var/run/docker.sock:/var/run/docker.sock
+  #   networks:
+  #     - app_network
+
+  # celery_worker:
+  #   build: .
+  #   container_name: fastapi_celery_worker
+  #   command: celery -A api.core.celery_app worker --loglevel=info
+  #   environment:
+  #     - PRIMARY_DATABASE_URL=postgresql://user:password@db:5432/fastapi_template
+  #     - REDIS_HOST=redis
+  #     - REDIS_PORT=6379
+  #     - S3_ENDPOINT_URL=http://localstack:4566
+  #     - AWS_ACCESS_KEY=test
+  #     - AWS_SECRET_ACCESS_KEY=test
+  #     - SECRET_KEY=your_secret_key_here
+  #   depends_on:
+  #     - app
+  #     - redis
+  #     - db
+  #   networks:
+  #     - app_network
+  #   volumes:
+  #     - .:/app
+
+  # celery_beat:
+  #   build: .
+  #   container_name: fastapi_celery_beat
+  #   command: celery -A api.core.celery_app beat --loglevel=info
+  #   environment:
+  #     - PRIMARY_DATABASE_URL=postgresql://user:password@db:5432/fastapi_template
+  #     - REDIS_HOST=redis
+  #     - REDIS_PORT=6379
+  #     - S3_ENDPOINT_URL=http://localstack:4566
+  #     - AWS_ACCESS_KEY=test
+  #     - AWS_SECRET_ACCESS_KEY=test
+  #     - SECRET_KEY=your_secret_key_here
+  #   depends_on:
+  #     - app
+  #     - redis
+  #     - db
+  #   networks:
+  #     - app_network
+  #   volumes:
+  #     - .:/app
+
+  postgres_exporter:
+    image: prometheuscommunity/postgres-exporter
+    container_name: fastapi_postgres_exporter
+    environment:
+      DATA_SOURCE_NAME: postgresql://user:password@db:5432/fastapi_template?sslmode=disable
+    ports:
+      - "9187:9187"
+    networks:
+      - app_network
+    depends_on:
+      - db
+
+  redis_exporter:
+    image: oliver006/redis_exporter
+    container_name: fastapi_redis_exporter
+    environment:
+      - REDIS_ADDR=redis://redis:6379
+    ports:
+      - "9121:9121"
+    networks:
+      - app_network
+    depends_on:
+      - redis
+
+  # flower:
+  #   image: mher/flower
+  #   container_name: fastapi_flower
+  #   environment:
+  #     - CELERY_BROKER_URL=redis://redis:6379/0
+  #     - FLOWER_PORT=5555
+  #   ports:
+  #     - "5555:5555"
+  #   networks:
+  #     - app_network
+  #   depends_on:
+  #     - redis
+  #     - celery_worker
+
+  prometheus:
+    image: prom/prometheus
+    container_name: fastapi_prometheus
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--web.enable-lifecycle'
+      - '--web.enable-remote-write-receiver'
+    ports:
+      - "9090:9090"
+    networks:
+      - app_network
+
+  grafana:
+    image: grafana/grafana
+    container_name: fastapi_grafana
+    ports:
+      - "3000:3000"
+    networks:
+      - app_network
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+
+  tempo:
+    image: grafana/tempo:2.6.1
+    container_name: fastapi_tempo
+    command: [ "-config.file=/etc/tempo.yaml" ]
+    volumes:
+      - ./tempo.yaml:/etc/tempo.yaml
+      - tempo_data:/var/tempo
+    ports:
+      - "3200:3200"   # Tempo
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+    networks:
+      - app_network
+
+networks:
+  app_network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  # localstack_data:
+  prometheus_data:
+  grafana_data:
+  tempo_data:
